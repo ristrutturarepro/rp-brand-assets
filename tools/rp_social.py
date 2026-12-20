@@ -5,6 +5,8 @@ Uso: python3 rp_social.py spec.json OUTDIR LOGODIR
 spec.json = {"name": "post", "theme": "dark"|"light", "formats": ["ig","story"],
              "slides": [{"kicker": "", "title": "", "highlight": "", "body": "",
                           "badge": "", "cta": "", "note": ""}]}
+  slide {"hook": true, "title": "...", "highlight": "..."} = copertina con domanda grande e logo piccolo
+  "seconds_first" (default 2.0) = durata della copertina nel reel
 - ig = 1080x1350 (Instagram/LinkedIn), story = 1080x1920 (TikTok/Reels/Storie)
 - LOGODIR deve contenere rp-logo-bianco.png (trasparente) e rp-logo-colori.png
 Produce OUTDIR/<name>_<format>_<n>.png
@@ -101,7 +103,44 @@ def paste_logo(img, logodir, theme, box_w, center_y):
     return logo.height
 
 
+def render_hook(slide, theme, size, logodir):
+    """Copertina 'hook' (dic 2026): domanda enorme al centro, logo piccolo in basso.
+    Serve a fermare lo scroll nel primo secondo: niente etichette, niente logo grande in alto."""
+    w, h = size
+    img = background(w, h, theme)
+    d = ImageDraw.Draw(img)
+    fg = WHITE if theme == "dark" else NAVY
+    accent = GOLD if theme == "dark" else GREEN
+    m = 80
+    inner = w - 2 * m
+    story = h > 1500
+    if theme == "dark":
+        d.rectangle((40, 40, w - 40, h - 40), outline=GOLD, width=3)
+    else:
+        d.rectangle((0, h - 22, w, h - 14), fill=GREEN)
+        d.rectangle((0, h - 14, w, h), fill=NAVY)
+    tf = fit_font(d, slide["title"], "Bold", 170 if story else 140, 80, inner, 5)
+    tl = wrap(d, slide["title"], tf, inner)
+    th = len(tl) * int(tf.size * 1.08)
+    hf = None
+    hh = 0
+    if slide.get("highlight"):
+        hf = fit_font(d, slide["highlight"], "Bold", 84 if story else 72, 48, inner, 3)
+        hh = len(wrap(d, slide["highlight"], hf, inner)) * int(hf.size * 1.12) + int(tf.size * 0.38) + 44
+    logo_zone = 230 if story else 190
+    y = max(110, (h - logo_zone - th - hh) / 2)
+    y = block(d, (m, y), slide["title"], tf, fg, inner, 1.08, align="center")
+    if hf:
+        by = y + int(tf.size * 0.38)  # Poppins disegna i glifi sotto l'altezza di riga: lascia spazio
+        d.rectangle((w / 2 - 70, by, w / 2 + 70, by + 8), fill=accent)
+        block(d, (m, by + 36), slide["highlight"], hf, accent, inner, 1.12, align="center")
+    paste_logo(img, logodir, theme, 260 if story else 220, h - logo_zone / 2 - 20)
+    return img
+
+
 def render(slide, theme, size, logodir, idx, total):
+    if slide.get("hook"):
+        return render_hook(slide, theme, size, logodir)
     w, h = size
     img = background(w, h, theme)
     d = ImageDraw.Draw(img)
@@ -212,15 +251,18 @@ def main():
         import subprocess
         mp4 = os.path.join(outdir, f"{spec['name']}_reel.mp4")
         secs = spec.get("seconds_per_slide", 3.5)
+        # la copertina dura meno: nei Reel la gente decide in 1-2 secondi (dati dic 2026)
+        first = spec.get("seconds_first", 2.0)
+        durs = [first if i == 0 else secs for i in range(len(story))]
         inputs, filters = [], []
         for i, p in enumerate(story):
-            inputs += ["-loop", "1", "-t", str(secs), "-i", p]
+            inputs += ["-loop", "1", "-t", str(durs[i]), "-i", p]
             # copertina: il primo fotogramma e' la slide 1 piena (niente dissolvenza dal nero)
             fin = "" if i == 0 else "fade=t=in:st=0:d=0.3,"
-            filters.append(f"[{i}:v]scale=1080:1920,format=yuv420p,{fin}fade=t=out:st={secs-0.3}:d=0.3[v{i}]")
+            filters.append(f"[{i}:v]scale=1080:1920,format=yuv420p,{fin}fade=t=out:st={durs[i]-0.3}:d=0.3[v{i}]")
         concat = "".join(f"[v{i}]" for i in range(len(story))) + f"concat=n={len(story)}:v=1:a=0[out]"
         cmd = ["ffmpeg", "-y", "-loglevel", "error", *inputs,
-               "-f", "lavfi", "-t", str(secs * len(story)), "-i", "anullsrc=r=44100:cl=stereo",
+               "-f", "lavfi", "-t", str(sum(durs)), "-i", "anullsrc=r=44100:cl=stereo",
                "-filter_complex", ";".join(filters) + ";" + concat,
                "-map", "[out]", "-map", f"{len(story)}:a", "-c:v", "libx264", "-r", "30",
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-movflags", "+faststart", mp4]
